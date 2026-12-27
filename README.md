@@ -1,182 +1,133 @@
-# TeleHypr
+<div align="center">
+  <img src="icon.png" width="160" alt="TeleHypr icon">
+  <h1>TeleHypr</h1>
+  <p>Telegram remote control for your Linux PC on <a href="https://hyprland.org">Hyprland</a> / Wayland</p>
+</div>
 
-Telegram-бот для удалённого управления Linux-ПК на **Hyprland/Wayland**: скриншоты, окна, воркспейсы, shell-команды, интерактивный bash-терминал, передача файлов в обе стороны и обязательная авторизация по паролю.
+## Features
 
-![License](https://img.shields.io/badge/license-MIT-blue.svg)
-![Python](https://img.shields.io/badge/python-3.11%2B-blue.svg)
+- Screenshots of all monitors or a single output via `grim`
+- Window list, focus switching and workspace control in Hyprland
+- Run shell commands from chat with background mode, timeouts and a stop button
+- Built-in interactive bash terminal with persistent `cd`, variables and pipes
+- Bash output as text and a generated PNG screenshot, plus Ctrl+C and exit
+- Browse PC files and receive them in Telegram with `/get`
+- Send files from Telegram to PC, with a chosen folder or an explicit path
+- Live PC status: uptime, load average, RAM, disk, active window and workspace
+- Password-protected access with scrypt hashes, expiry and brute-force protection
+- Telegram ID allowlist, so only listed accounts can even try to log in
+- Optional chat auto-clean: the bot deletes its own and your messages on a timer
+- Project-local `settings.json` and a `telehypr` terminal command
 
-## ✨ Возможности
-
-- 🔐 **Авторизация по паролю** — пока пароль не введён, бот ничего не выполняет. Сессия истекает по таймеру.
-- 👤 **Проверка по Telegram ID** — доступ только администраторам из списка (можно отключить).
-- 🛡 **Защита от брута** — scrypt-хеш пароля, лимит попыток, экспоненциальная блокировка, удаление сообщения с паролем.
-- 🧹 **Автоочистка чата** — бот по таймеру удаляет свои и твои сообщения из Telegram для конфиденциальности.
-- 📸 **Скриншоты** — все экраны или отдельный монитор через `grim`.
-- 🖥 **Окна и воркспейсы** — список окон Hyprland, переключение фокуса и рабочих столов.
-- ⌨️ **Терминал на ПК** — запуск `kitty` (или другой программы из настроек).
-- 💻 **Интерактивный bash-терминал в чате** — сохраняет `cd`, переменные и пайпы между командами; вывод приходит текстом и PNG-скриншотом, есть Ctrl+C и выход.
-- ⚡ **`/cmd` и обычный текст** — выполнение shell-команд с фоновым режимом, таймаутом, кнопкой остановки и отправкой большого вывода файлом.
-- 📂 **Файлы с ПК в Telegram** — браузер папок с пагинацией и скрытыми файлами, `/get <путь>`.
-- 📥 **Файлы из Telegram на ПК** — в выбранную папку или по пути в подписи к файлу.
-- 📊 **Статус ПК** — аптайм, load average, RAM, диск, активное окно, воркспейс, остаток сессии.
-- ⚙️ **Настройки в проекте** — файл `settings.json` и терминальная команда `telehypr`.
-
-## 📋 Требования
-
-- Linux с **Hyprland** (Wayland). Для скриншотов и окон нужны `hyprctl` и `grim`.
-- **Python 3.11+**.
-- **systemd** с пользовательской сессией (`systemctl --user`).
-- Для кнопки «Терминал» — `kitty` (или поменяй `terminal_command` в `settings.json`).
-- Опционально `uv` — используется установщиком для быстрой установки зависимостей.
-
-## 🚀 Установка
+## Quick install (Arch Linux)
 
 ```bash
+sudo pacman -S --needed git python uv hyprland grim kitty
 git clone https://github.com/sploofer1/TeleHypr.git
 cd TeleHypr
 ./bin/telehypr setup
 ```
 
-Или классически:
+The installer creates a virtual environment, installs Python dependencies, asks for your **bot token**, **access password**, **session TTL** and **Telegram admin ID**, then enables the user service `telehypr.service`.
+
+Then open the bot in Telegram, enter your password and use the menu or commands.
+
+## Terminal command
+
+After installation, `telehypr` is linked into `~/.local/bin/telehypr`.
 
 ```bash
-./install.sh
+telehypr setup              # install dependencies, configure access and service
+telehypr token              # set @BotFather token (hidden input)
+telehypr password           # set PC access password (hidden input)
+telehypr ttl 60             # session lifetime in minutes
+telehypr admin 123456789    # allowed Telegram IDs, or "off"
+telehypr clear 60           # chat auto-clean in minutes, 0 = off, max 2880
+telehypr bash-mode both     # both, text or screenshot
+telehypr config             # show effective config without secrets
+telehypr settings           # print settings.json
+telehypr start|stop|restart # control the service
+telehypr status             # service status
+telehypr logs               # follow service logs
+telehypr update             # git pull and reinstall
 ```
 
-Установщик создаст виртуальное окружение, поставит зависимости, спросит:
+## Settings
 
-1. **Токен бота** от [@BotFather](https://t.me/BotFather).
-2. **Пароль** для доступа к ПК (хранится только как scrypt-хеш).
-3. **TTL сессии** — через сколько минут пароль нужно вводить заново.
-4. **Telegram ID администратора** (узнать можно у [@userinfobot](https://t.me/userinfobot) или командой `/id` в боте). Несколько ID — через запятую, `0` — отключить проверку по ID.
+Edit `settings.json` in the project root, then run `telehypr restart`.
 
-Установщик создаёт пользовательскую службу `systemd` — **`telehypr.service`**, добавляет её в автозапуск и ставит команду `telehypr` в `~/.local/bin/telehypr`.
-
-## 🖥 Команда `telehypr`
-
-После установки управлять ботом можно из терминала:
-
-```bash
-telehypr help
-```
-
-| Команда | Что делает |
-| --- | --- |
-| `telehypr setup` | Установить зависимости, настроить доступ и службу |
-| `telehypr token` | Задать токен бота (скрытый ввод) |
-| `telehypr password` | Задать пароль доступа к ПК (скрытый ввод) |
-| `telehypr ttl 60` | Время жизни сессии в минутах |
-| `telehypr admin 123456789` | Разрешённые Telegram ID (или `off`) |
-| `telehypr clear 60` | Автоочистка чата в минутах (`0` — выключить, максимум `2880`) |
-| `telehypr bash-mode both` | Вывод bash: `both`, `text` или `screenshot` |
-| `telehypr config` | Показать текущую конфигурацию без секретов |
-| `telehypr settings` | Показать `settings.json` |
-| `telehypr start` / `stop` / `restart` | Управление службой |
-| `telehypr status` | Статус службы |
-| `telehypr logs` | Логи в реальном времени |
-| `telehypr update` | `git pull` и переустановка |
-
-Если `~/.local/bin` не в `PATH`, добавь его в конфиг shell или запускай напрямую: `./bin/telehypr ...`.
-
-## ⚙️ Настройки
-
-Файл **`settings.json`** лежит в корне проекта. После правки перезапусти службу:
-
-```bash
-telehypr restart
-```
-
-| Параметр | По умолчанию | Описание |
+| Setting | Default | Description |
 | --- | --- | --- |
-| `session_ttl_minutes` | `60` | Через сколько минут сессия истекает |
-| `chat_auto_clear_minutes` | `60` | Автоочистка чата в минутах; `0` — выключить; максимум `2880` (48 ч, лимит Telegram) |
-| `bash_output_mode` | `both` | Что присылать из bash: `both`, `text`, `screenshot` |
-| `bash_command_timeout_seconds` | `20` | Таймаут одной bash-команды до предложения Ctrl+C |
-| `bash_screenshot_max_lines` | `40` | Сколько строк выводить на PNG-скриншоте |
-| `command_foreground_seconds` | `5` | Сколько секунд `/cmd` ждёт результат, прежде чем уйти в фон |
-| `command_timeout_seconds` | `120` | Общий таймаут фоновой команды `/cmd` |
-| `terminal_command` | `kitty` | Программа для кнопки «Терминал» |
-| `workspace_count` | `10` | Сколько воркспейсов показывать |
-| `default_upload_dir` | `~/Downloads` | Куда сохранять файлы из Telegram по умолчанию |
-| `max_download_mb` | `20` | Лимит скачивания из Telegram (лимит Bot API) |
-| `max_upload_mb` | `50` | Лимит отправки файла в Telegram |
-| `max_fails` | `5` | Неудачных попыток до блокировки |
-| `lockout_base_seconds` | `900` | Базовая блокировка после неудачных попыток |
-| `lockout_max_seconds` | `86400` | Максимальная блокировка |
-| `global_fails_max` | `15` | Общий лимит неудачных попыток за окно |
-| `global_window_seconds` | `60` | Окно общего лимита попыток |
-| `global_lock_seconds` | `300` | Общая блокировка при превышении лимита |
+| `session_ttl_minutes` | `60` | How long a login session lasts |
+| `chat_auto_clear_minutes` | `60` | Delete chat messages after N minutes; `0` disables; max `2880` (Telegram's 48 h limit) |
+| `bash_output_mode` | `both` | Bash output: `both`, `text` or `screenshot` |
+| `bash_command_timeout_seconds` | `20` | Timeout before suggesting Ctrl+C in bash |
+| `bash_screenshot_max_lines` | `40` | Lines rendered on the PNG screenshot |
+| `command_foreground_seconds` | `5` | Wait before `/cmd` moves to the background |
+| `command_timeout_seconds` | `120` | Total timeout for background `/cmd` |
+| `terminal_command` | `kitty` | App launched by the Terminal button |
+| `workspace_count` | `10` | Number of workspace buttons |
+| `default_upload_dir` | `~/Downloads` | Default folder for files from Telegram |
+| `max_download_mb` | `20` | Bot API download limit |
+| `max_upload_mb` | `50` | Telegram upload limit |
+| `max_fails` | `5` | Failed password attempts before a lockout |
+| `lockout_base_seconds` | `900` | Base lockout duration |
+| `lockout_max_seconds` | `86400` | Maximum lockout duration |
+| `global_fails_max` | `15` | Global failed attempts per window |
+| `global_window_seconds` | `60` | Global attempts window |
+| `global_lock_seconds` | `300` | Global lockout duration |
 
-Секреты (**токен**, **хеш пароля**, **ID админов**) хранятся отдельно в `~/.config/telehypr/config.json` с правами `600`. Автоочистка запоминает ID сообщений в `~/.config/telehypr/tracked_messages.json`.
+Secrets (**bot token**, **password hash**, **admin IDs**) live separately in `~/.config/telehypr/config.json` with mode `600`. Never commit that file.
 
-## 💬 Команды бота
-
-- `/start` — меню / запрос пароля
-- `/help` — справка
-- `/status` — статус ПК
-- `/shot` — скриншот всех экранов; `/shot DP-1` — конкретного монитора
-- `/win` — список окон
-- `/ws 3` — перейти на воркспейс
-- `/term` — открыть терминал на ПК
-- `/bash` — открыть интерактивный bash
-- `/ctrlc` — отправить Ctrl+C в bash
-- `/exit` — закрыть bash
-- `/cmd <команда>` — выполнить команду
-- `/get <путь>` — получить файл или папку с ПК
-- `/put` — выбрать папку для загрузки файлов из Telegram
-- `/logout` — завершить сессию
-- `/id` — узнать свой Telegram ID
-
-Обычный текст без `/` выполняется как shell-команда, а если открыт bash-терминал — отправляется прямо в него.
-
-## 🛠 Управление службой
-
-```bash
-systemctl --user status telehypr
-systemctl --user restart telehypr
-journalctl --user -u telehypr -f
-```
-
-Или через `telehypr status`, `telehypr restart`, `telehypr logs`.
-
-## 🔐 Безопасность
-
-- Бот даёт **полный доступ к твоей учётной записи Linux** — это его назначение. Включи двухфакторную аутентификацию и код-пароль в Telegram.
-- Используй длинный пароль и обязательно заполни `allowed_user_ids` (`telehypr admin <твой_id>`).
-- Пароль отправляется в обычный чат Telegram и удаляется ботом. Автоочистка удаляет сообщения из чата, но не из пересланных копий, скриншотов и уведомлений.
-- Команды бота наследуют переменные окружения пользовательской сессии. Не держи в них лишние секреты, если не хочешь, чтобы они были доступны из shell-команд.
-- Сессии и блокировки хранятся в памяти процесса: после перезапуска службы нужно ввести пароль заново.
-- Не коммить `~/.config/telehypr/config.json`, токены и пароли.
-
-## 🧪 Ограничения
-
-- Скриншоты, окна и воркспейсы завязаны на **Hyprland**; остальные функции (файлы, команды, bash, Telegram) работают на обычном Linux.
-- Файлы больше 20 МБ из Telegram бот скачать не может (лимит Bot API), отправить — до 50 МБ.
-- Автоочистка не удаляет сообщения старше 48 часов (ограничение Telegram), но новые продолжает чистить.
-- Скриншоты отправляются как фото, при проблемах — как документ.
-- В Hyprland 0.57+ используется Lua API (`hl.dsp.*`), для старых версий есть fallback на обычные `hyprctl dispatch`.
-
-## 📁 Структура проекта
+## Bot commands
 
 ```text
-TeleHypr/
-├── bin/telehypr        # терминальная команда управления
-├── bot.py              # основной код бота
-├── install.sh          # установщик и настройка systemd-службы
-├── settings.json       # пользовательские настройки
-├── requirements.txt    # Python-зависимости
-├── LICENSE             # MIT
-└── README.md
+/start       open menu / ask for password
+/help        help
+/status      PC status
+/shot        screenshot all screens, /shot DP-1 for one monitor
+/win         window list
+/ws 3        switch workspace
+/term        launch the terminal on PC
+/bash        start interactive bash in chat
+/ctrlc       send Ctrl+C to bash
+/exit        close bash
+/cmd <cmd>   run a command
+/get <path>  get a file or folder from PC
+/put         choose upload folder
+/logout      end session now
+/id          show your Telegram ID
 ```
 
-## 🚀 Публикация на GitHub
+Plain text without `/` is executed as a shell command, or sent to the interactive bash if it is open.
 
-Репозиторий: **https://github.com/sploofer1/TeleHypr**
+## Good to know
 
-Если проект ещё не инициализирован как git-репозиторий:
+- The bot gives **full shell access to your Linux user**. Enable Telegram two-factor authentication and a passcode.
+- Use a strong password and keep `allowed_user_ids` filled (`telehypr admin <your_id>`).
+- Your password is sent in a normal Telegram chat and deleted by the bot after login. Auto-clean removes messages from the chat, not from forwarded copies, screenshots or notification previews.
+- Commands inherit your user session environment variables. Do not keep extra secrets there if you do not want shell commands to see them.
+- Sessions and lockouts are stored in memory: after a service restart you must enter the password again.
+- Screenshots, windows and workspaces require Hyprland; files, commands, bash and Telegram work on other Linux setups.
+- Telegram Bot API limits downloads to 20 MB and uploads to 50 MB.
+- Auto-clean cannot delete messages older than 48 hours; new messages continue to be cleaned.
+- Hyprland 0.57+ uses the Lua API (`hl.dsp.*`); older versions fall back to the legacy `hyprctl dispatch`.
+- This project is not affiliated with Telegram or Hyprland.
+- The code was written with AI assistance.
+
+## Uninstall
 
 ```bash
-cd TeleHypr
+systemctl --user disable --now telehypr
+rm -f ~/.config/systemd/user/telehypr.service ~/.local/bin/telehypr
+rm -r ~/.config/telehypr
+```
+
+The project folder itself is safe to delete after that.
+
+## Publishing to GitHub
+
+```bash
 git init
 git add .
 git commit -m "Initial TeleHypr release"
@@ -185,7 +136,7 @@ git remote add origin https://github.com/sploofer1/TeleHypr.git
 git push -u origin main
 ```
 
-Если репозиторий уже создан на GitHub, но пустой — эти команды зальют туда проект. Для последующих обновлений:
+For later updates:
 
 ```bash
 git add -A
@@ -193,19 +144,12 @@ git commit -m "Update TeleHypr"
 git push
 ```
 
-Вариант через GitHub CLI (создаст публичный репозиторий и сразу запушит):
+Or with GitHub CLI:
 
 ```bash
 gh repo create sploofer1/TeleHypr --public --source=. --remote=origin --push
 ```
 
-Перед публикацией убедись, что личные данные не попали в git:
+## License
 
-```bash
-git status
-git grep -nE "bot_token|password_hash|allowed_user_ids" -- ':!bot.py' ':!README.md'
-```
-
-## 📄 Лицензия
-
-[MIT](LICENSE) © 2026 sploofer1
+[MIT](LICENSE)
