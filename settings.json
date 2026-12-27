@@ -1,0 +1,20 @@
+{
+  "session_ttl_minutes": 60,
+  "default_upload_dir": "~/Downloads",
+  "terminal_command": "kitty",
+  "workspace_count": 10,
+  "chat_auto_clear_minutes": 60,
+  "bash_output_mode": "both",
+  "bash_command_timeout_seconds": 20,
+  "bash_screenshot_max_lines": 40,
+  "command_foreground_seconds": 5,
+  "command_timeout_seconds": 120,
+  "max_fails": 5,
+  "lockout_base_seconds": 900,
+  "lockout_max_seconds": 86400,
+  "global_fails_max": 15,
+  "global_window_seconds": 60,
+  "global_lock_seconds": 300,
+  "max_download_mb": 20,
+  "max_upload_mb": 50
+}

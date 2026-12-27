@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SOURCE="${BASH_SOURCE[0]}"
+while [[ -L "$SOURCE" ]]; do
+    DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+    SOURCE="$(readlink "$SOURCE")"
+    [[ "$SOURCE" != /* ]] && SOURCE="$DIR/$SOURCE"
+done
+ROOT="$(cd -P "$(dirname "$SOURCE")/.." && pwd)"
+PY="$ROOT/.venv/bin/python"
+SERVICE="telehypr.service"
+
+usage() {
+    cat <<'EOF'
+TeleHypr — удалённое управление ПК через Telegram
+
+Использование:
+  telehypr setup              Установить зависимости, настроить доступ и службу
+  telehypr token              Задать токен бота @BotFather (ввод скрыт)
+  telehypr password           Задать пароль доступа к ПК (ввод скрыт)
+  telehypr ttl [минуты]       Время жизни сессии (по умолчанию 60)
+  telehypr admin [IDs|off]    Разрешённые Telegram ID (через запятую или off)
+  telehypr clear [минуты]     Автоочистка чата: 0 выкл., максимум 2880 (48 ч)
+  telehypr bash-mode [режим]  Вывод bash: both, text или screenshot
+  telehypr config             Показать текущую конфигурацию без секретов
+  telehypr settings           Показать файл settings.json
+  telehypr start|stop|restart Управление службой
+  telehypr status             Статус службы
+  telehypr logs               Логи службы в реальном времени
+  telehypr update             Обновить проект из git и переустановить
+  telehypr help               Эта справка
+
+Примеры:
+  ./bin/telehypr setup
+  telehypr admin 123456789
+  telehypr clear 15
+  telehypr bash-mode both
+  telehypr restart
+EOF
+}
+
+ensure_runtime() {
+    if [[ ! -x "$PY" ]]; then
+        printf 'Окружение не найдено. Сначала выполни: %s setup\n' "$ROOT/bin/telehypr" >&2
+        exit 1
+    fi
+}
+
+run_bot() {
+    ensure_runtime
+    "$PY" "$ROOT/bot.py" "$@"
+}
+
+require_value() {
+    local prompt="$1"
+    local value="${2:-}"
+    if [[ -z "$value" ]]; then
+        read -rp "$prompt: " value
+    fi
+    printf '%s' "$value"
+}
+
+cmd="${1:-help}"
+shift || true
+
+case "$cmd" in
+    setup|install)
+        exec "$ROOT/install.sh" "$@"
+        ;;
+    token)
+        run_bot set-token
+        ;;
+    password)
+        run_bot set-password
+        ;;
+    ttl)
+        value="$(require_value "TTL сессии в минутах" "${1:-}")"
+        run_bot set-ttl "$value"
+        ;;
+    admin)
+        value="$(require_value "Telegram ID админа (через запятую или off)" "${1:-}")"
+        run_bot set-admin "$value"
+        ;;
+    clear)
+        value="$(require_value "Автоочистка чата в минутах (0 — выключить)" "${1:-}")"
+        run_bot set-clear "$value"
+        ;;
+    bash-mode)
+        value="$(require_value "Режим вывода bash (both / text / screenshot)" "${1:-}")"
+        run_bot set-bash-mode "$value"
+        ;;
+    config|check)
+        run_bot check-config
+        ;;
+    settings)
+        cat "$ROOT/settings.json"
+        ;;
+    start)
+        systemctl --user start "$SERVICE"
+        systemctl --user is-active "$SERVICE"
+        ;;
+    stop)
+        systemctl --user stop "$SERVICE"
+        echo "Служба остановлена."
+        ;;
+    restart)
+        systemctl --user restart "$SERVICE"
+        sleep 1
+        systemctl --user is-active "$SERVICE"
+        ;;
+    status)
+        systemctl --user status "$SERVICE" --no-pager
+        ;;
+    logs)
+        journalctl --user -u "$SERVICE" -f -n 50
+        ;;
+    update)
+        git -C "$ROOT" pull --ff-only
+        exec "$ROOT/install.sh" "$@"
+        ;;
+    help|-h|--help)
+        usage
+        ;;
+    *)
+        printf 'Неизвестная команда: %s\n\n' "$cmd" >&2
+        usage >&2
+        exit 1
+        ;;
+esac
