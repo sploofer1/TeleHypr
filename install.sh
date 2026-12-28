@@ -159,23 +159,23 @@ SESSION_TTL_MINUTES="${SESSION_TTL_MINUTES:-$existing_ttl}"
 if [[ -z "$ADMIN_IDS_SET" ]]; then
     if [[ -t 0 ]]; then
         if [[ -n "$existing_admin" ]]; then
-            read -rp "Telegram ID админа (через запятую; Enter — оставить $existing_admin; 0 — отключить проверку): " ADMIN_IDS
+            read -rp "Telegram ID админа (через запятую; Enter — оставить $existing_admin): " ADMIN_IDS
             [[ -z "$ADMIN_IDS" ]] && ADMIN_IDS="$existing_admin"
         else
-            read -rp "Telegram ID админа (узнать можно у @userinfobot; Enter — отключить проверку ID): " ADMIN_IDS
+            read -rp "Telegram ID админа (узнать можно у @userinfobot): " ADMIN_IDS
         fi
     else
         ADMIN_IDS="$existing_admin"
     fi
 fi
 while true; do
-    if "$PY" "$DIR/bot.py" set-admin "$ADMIN_IDS"; then
+    if [[ -n "$ADMIN_IDS" ]] && [[ ! "$ADMIN_IDS" =~ ^(off|all|0|-|none|выкл)$ ]] && "$PY" "$DIR/bot.py" set-admin "$ADMIN_IDS"; then
         break
     fi
     if [[ ! -t 0 ]]; then
-        fail "неверный ADMIN_IDS"
+        fail "нужен хотя бы один ADMIN_IDS (fail-closed)"
     fi
-    read -rp "Введи Telegram ID числом (или 0 — отключить проверку): " ADMIN_IDS
+    read -rp "Введи Telegram ID админа (обязательно, через запятую): " ADMIN_IDS
 done
 
 say ""

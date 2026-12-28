@@ -15,7 +15,8 @@
 - Send files from Telegram to PC, with a chosen folder or an explicit path
 - Live PC status: uptime, load average, RAM, disk, active window and workspace
 - Password-protected access with scrypt hashes, expiry and brute-force protection
-- Telegram ID allowlist, so only listed accounts can even try to log in
+- Telegram ID allowlist (fail-closed), so only listed accounts can even try to log in
+- Panic password: latches the bot, disables and stops the service, then powers off the PC
 - Optional chat auto-clean: the bot deletes its own and your messages on a timer
 - Project-local `settings.json` and a `telehypr` terminal command
 
@@ -28,7 +29,7 @@ cd TeleHypr
 ./bin/telehypr setup
 ```
 
-The installer creates a virtual environment, installs Python dependencies, asks for your **bot token**, **access password**, **session TTL** and **Telegram admin ID**, then enables the user service `telehypr.service`.
+The installer creates a virtual environment, installs Python dependencies, asks for your **bot token**, **access password**, **session TTL** and a required **Telegram admin ID**, then enables the user service `telehypr.service`. The bot refuses to start without at least one allowed ID.
 
 Then open the bot in Telegram, enter your password and use the menu or commands.
 
@@ -40,8 +41,10 @@ After installation, `telehypr` is linked into `~/.local/bin/telehypr`.
 telehypr setup              # install dependencies, configure access and service
 telehypr token              # set @BotFather token (hidden input)
 telehypr password           # set PC access password (hidden input)
+telehypr panic-password     # set panic password (hidden input)
+telehypr panic-password off # remove panic password
 telehypr ttl 60             # session lifetime in minutes
-telehypr admin 123456789    # allowed Telegram IDs, or "off"
+telehypr admin 123456789    # allowed Telegram IDs (required, fail-closed)
 telehypr clear 60           # chat auto-clean in minutes, 0 = off, max 2880
 telehypr bash-mode both     # both, text or screenshot
 telehypr config             # show effective config without secrets
@@ -104,10 +107,12 @@ Plain text without `/` is executed as a shell command, or sent to the interactiv
 ## Good to know
 
 - The bot gives **full shell access to your Linux user**. Enable Telegram two-factor authentication and a passcode.
+- `allowed_user_ids` is **fail-closed**: an empty list blocks everyone and the service will not start. Add your ID with `telehypr admin <your_id>`.
 - Passwords must be **8–256 characters**. Existing scrypt hashes are verified with their stored parameters and transparently rehashed with the current parameters on the next successful login.
+- The optional **panic password** must differ from the access password. Entering it instead of the password immediately clears all sessions, kills bash and `/cmd` processes, latches the bot until the service is started again, disables and stops `telehypr.service`, then runs `systemctl poweroff`. Poweroff needs a normal active local session or a polkit rule allowing the user to power off.
 - Use a strong password and keep `allowed_user_ids` filled (`telehypr admin <your_id>`).
 - Your password is sent in a normal Telegram chat and deleted by the bot after login. Auto-clean removes messages from the chat, not from forwarded copies, screenshots or notification previews.
-- Commands inherit your user session environment variables. Do not keep extra secrets there if you do not want shell commands to see them.
+- Commands and bash receive a filtered environment: only display, Wayland/Hyprland, D-Bus, XDG, locale, `HOME`, `USER` and `PATH` variables are kept; bot tokens and other secrets from the service environment are not passed through. The terminal fallback launches the configured command without `shell=True`.
 - Sessions and lockouts are stored in memory: after a service restart you must enter the password again.
 - Screenshots, windows and workspaces require Hyprland; files, commands, bash and Telegram work on other Linux setups.
 - Telegram Bot API limits downloads to 20 MB and uploads to 50 MB.

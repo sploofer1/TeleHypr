@@ -15,6 +15,7 @@ import os
 import pty
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import struct
@@ -66,11 +67,12 @@ SETTINGS_PATH = Path(
 )
 TRACKED_PATH = CONFIG_DIR / "tracked_messages.json"
 TMP_DIR = Path(tempfile.gettempdir()) / "telehypr"
-SECRET_KEYS = {"bot_token", "password_hash", "allowed_user_ids"}
+SECRET_KEYS = {"bot_token", "password_hash", "panic_password_hash", "allowed_user_ids"}
 
 DEFAULTS = {
     "bot_token": "",
     "password_hash": "",
+    "panic_password_hash": "",
     "session_ttl_minutes": 60,
     "default_upload_dir": "~/Downloads",
     "allowed_user_ids": [],
@@ -314,6 +316,28 @@ def cli_set_password() -> None:
     print(f"Пароль сохранён (scrypt-хеш) в {CONFIG_PATH}")
 
 
+def cli_set_panic_password(value: str = "") -> None:
+    cfg = load_config()
+    if value.strip().lower() in ("off", "clear", "none", "выкл"):
+        cfg["panic_password_hash"] = ""
+        save_config(cfg)
+        print("Panic-пароль удалён.")
+        return
+    if value:
+        raise SystemExit("Panic-пароль вводится скрыто: telehypr panic-password")
+    password = read_secret("Panic-пароль для мгновенной блокировки: ", confirm=True)
+    if len(password) < PASSWORD_MIN_LENGTH:
+        raise SystemExit(f"Пароль слишком короткий, минимум {PASSWORD_MIN_LENGTH} символов.")
+    if len(password) > PASSWORD_MAX_LENGTH:
+        raise SystemExit(f"Пароль слишком длинный, максимум {PASSWORD_MAX_LENGTH} символов.")
+    stored = cfg.get("password_hash") or ""
+    if stored and verify_password(password, stored):
+        raise SystemExit("Panic-пароль не должен совпадать с обычным паролем.")
+    cfg["panic_password_hash"] = hash_password(password)
+    save_config(cfg)
+    print(f"Panic-пароль сохранён (scrypt-хеш) в {CONFIG_PATH}")
+
+
 def cli_set_ttl(value: str) -> None:
     try:
         minutes = int(value)
@@ -374,7 +398,7 @@ def cli_set_admin(value: str) -> None:
     if ids:
         print("Проверка по ID включена. Администраторы: " + ", ".join(str(i) for i in ids))
     else:
-        print("Проверка по ID отключена: доступ всем, кто знает пароль.")
+        print("Список Telegram ID пуст: доступ запрещён для всех (fail-closed).")
 
 
 def cli_check_config() -> None:
@@ -383,6 +407,7 @@ def cli_check_config() -> None:
     print(f"settings: {SETTINGS_PATH}")
     print(f"token: {'set' if cfg.get('bot_token') else 'missing'}")
     print(f"password: {'set' if cfg.get('password_hash') else 'missing'}")
+    print(f"panic_password: {'set' if cfg.get('panic_password_hash') else 'missing'}")
     print(f"session_ttl_minutes: {cfg.get('session_ttl_minutes')}")
     print(f"chat_auto_clear_minutes: {cfg.get('chat_auto_clear_minutes')}")
     print(f"bash_output_mode: {cfg.get('bash_output_mode')}")
@@ -401,6 +426,7 @@ class AuthManager:
         self.global_fails: deque[float] = deque()
         self.global_lock_until = 0.0
         self.expiry_tasks: dict[int, asyncio.Task] = {}
+        self.panic_latched = False
 
     @property
     def ttl_seconds(self) -> int:
@@ -430,9 +456,22 @@ class AuthManager:
 
     def attempt(self, uid: int, password: str, now: float | None = None):
         now = time.time() if now is None else now
+        if self.panic_latched:
+            return "panic_locked", 0
         stored = self.cfg.get("password_hash") or ""
         if not stored:
             return "no_password", 0
+        panic_stored = self.cfg.get("panic_password_hash") or ""
+        if panic_stored and verify_password(password, panic_stored):
+            self.panic_latched = True
+            for task in list(self.expiry_tasks.values()):
+                if not task.done():
+                    task.cancel()
+            self.expiry_tasks.clear()
+            self.sessions.clear()
+            self.fails.clear()
+            LOGGER.warning("panic password used uid=%s access_latched=true", uid)
+            return "panic", 0
         window = float(self.cfg["global_window_seconds"])
         while self.global_fails and now - self.global_fails[0] > window:
             self.global_fails.popleft()
@@ -532,14 +571,44 @@ class AuthManager:
             if not task.done():
                 task.cancel()
         self.expiry_tasks.clear()
+        self.sessions.clear()
         for task in list(SHELL_TASKS):
             if not task.done():
                 task.cancel()
         SHELL_TASKS.clear()
 
 
+SAFE_ENV_KEYS = {
+    "WAYLAND_DISPLAY",
+    "HYPRLAND_INSTANCE_SIGNATURE",
+    "DISPLAY",
+    "XAUTHORITY",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "XDG_RUNTIME_DIR",
+    "XDG_SESSION_TYPE",
+    "XDG_CURRENT_DESKTOP",
+    "XDG_SESSION_DESKTOP",
+    "XDG_DATA_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_STATE_HOME",
+    "XDG_DATA_DIRS",
+    "XDG_CONFIG_DIRS",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TZ",
+    "TERM",
+    "SSH_AUTH_SOCK",
+}
+
+
 def build_env() -> dict:
-    env = os.environ.copy()
+    env = {key: value for key, value in os.environ.items() if key in SAFE_ENV_KEYS}
     runtime = env.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
     env["XDG_RUNTIME_DIR"] = runtime
     runtime_path = Path(runtime)
@@ -660,9 +729,11 @@ async def hypr_exec(command: str):
 
 async def launch_app_fallback(command: str) -> bool:
     try:
+        args = shlex.split(command)
+        if not args:
+            return False
         subprocess.Popen(
-            command,
-            shell=True,
+            args,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -672,6 +743,51 @@ async def launch_app_fallback(command: str) -> bool:
         )
         return True
     except Exception:
+        return False
+
+
+PANIC_SERVICE_NAME = "telehypr.service"
+
+
+def build_panic_shutdown_code(service: str = PANIC_SERVICE_NAME) -> str:
+    return (
+        "import subprocess, time\n"
+        "time.sleep(0.5)\n"
+        f"subprocess.run(['systemctl', '--user', 'disable', '--now', {service!r}], check=False)\n"
+        "time.sleep(1.0)\n"
+        "subprocess.run(['systemctl', 'poweroff', '--no-ask-password'], check=False)\n"
+    )
+
+
+def build_panic_shutdown_command(service: str = PANIC_SERVICE_NAME) -> list[str]:
+    unit = f"telehypr-panic-{secrets.token_hex(4)}"
+    return [
+        "systemd-run",
+        "--user",
+        "--collect",
+        f"--unit={unit}",
+        sys.executable,
+        "-c",
+        build_panic_shutdown_code(service),
+    ]
+
+
+def schedule_panic_shutdown() -> bool:
+    args = build_panic_shutdown_command()
+    if not shutil.which(args[0], path=build_env()["PATH"]):
+        args = [sys.executable, "-c", build_panic_shutdown_code()]
+    try:
+        subprocess.Popen(
+            args,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            env=build_env(),
+        )
+        return True
+    except Exception:
+        LOGGER.exception("failed to schedule panic shutdown")
         return False
 
 
@@ -914,7 +1030,7 @@ def main_reply_keyboard() -> ReplyKeyboardMarkup:
 def allowed_user(cfg: dict, uid: int) -> bool:
     ids = cfg.get("allowed_user_ids") or []
     if not ids:
-        return True
+        return False
     return uid in ids
 
 
@@ -2034,6 +2150,22 @@ async def send_main_menu(bot, chat_id: int, text: str | None = None):
     )
 
 
+async def trigger_panic(application: Application) -> None:
+    LOGGER.critical("panic mode triggered")
+    schedule_panic_shutdown()
+    for chat_id in list(BASH_SESSIONS):
+        with contextlib.suppress(Exception):
+            await close_bash(chat_id)
+    for entry in list(RUNNING_SHELLS.values()):
+        with contextlib.suppress(Exception):
+            await kill_process_tree(entry["proc"])
+    RUNNING_SHELLS.clear()
+    if AUTH is not None:
+        AUTH.shutdown()
+    if CLEANER_TASK and not CLEANER_TASK.done():
+        CLEANER_TASK.cancel()
+
+
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     message = update.message
     if not message or not message.from_user:
@@ -2054,10 +2186,6 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await show_auth_prompt(bot, chat_id, remove_keyboard=True)
             return
         now = time.time()
-        g_rem = AUTH.global_lock_remaining(now)
-        if g_rem > 0:
-            await message.reply_text(f"⛔ Временная блокировка входа. Попробуй через {fmt_duration(g_rem)}.")
-            return
         status, value = AUTH.attempt(uid, text, now)
         with contextlib.suppress(TelegramError):
             await message.delete()
@@ -2088,6 +2216,11 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
         elif status == "no_password":
             await bot.send_message(chat_id, "⚠️ Пароль ещё не настроен. Запусти установщик.")
+        elif status == "panic":
+            LOGGER.warning("panic mode triggered from chat uid=%s", uid)
+            await trigger_panic(context.application)
+        elif status == "panic_locked":
+            LOGGER.warning("ignored auth attempt while panic latched uid=%s", uid)
         return
     if text == "🛑 Ctrl+C":
         await interrupt_bash(bot, chat_id)
@@ -2590,6 +2723,9 @@ def main() -> None:
         if cmd == "set-password":
             cli_set_password()
             return
+        if cmd == "set-panic-password":
+            cli_set_panic_password(args[1] if len(args) > 1 else "")
+            return
         if cmd == "set-ttl":
             if len(args) < 2:
                 raise SystemExit("Использование: bot.py set-ttl <минуты>")
@@ -2625,6 +2761,8 @@ def main() -> None:
         raise SystemExit(f"Не задан токен бота в {CONFIG_PATH}. Запусти telehypr setup.")
     if not CFG.get("password_hash"):
         raise SystemExit(f"Не задан пароль в {CONFIG_PATH}. Запусти telehypr setup.")
+    if not CFG.get("allowed_user_ids"):
+        raise SystemExit(f"Не задан allowed_user_ids в {CONFIG_PATH}. Запусти telehypr admin <ID>.")
     AUTH = AuthManager(CFG)
     request = HTTPXRequest(
         connection_pool_size=4,

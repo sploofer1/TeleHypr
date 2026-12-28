@@ -19,6 +19,7 @@ TeleHypr — удалённое управление ПК через Telegram
   telehypr setup              Установить зависимости, настроить доступ и службу
   telehypr token              Задать токен бота @BotFather (ввод скрыт)
   telehypr password           Задать пароль доступа к ПК (ввод скрыт)
+  telehypr panic-password [off] Задать/удалить panic-пароль (ввод скрыт)
   telehypr ttl [минуты]       Время жизни сессии (по умолчанию 60)
   telehypr admin [IDs|off]    Разрешённые Telegram ID (через запятую или off)
   telehypr clear [минуты]     Автоочистка чата: 0 выкл., максимум 2880 (48 ч)
@@ -73,6 +74,13 @@ case "$cmd" in
         ;;
     password)
         run_bot set-password
+        ;;
+    panic-password)
+        if [[ "${1:-}" == "off" ]]; then
+            run_bot set-panic-password off
+        else
+            run_bot set-panic-password
+        fi
         ;;
     ttl)
         value="$(require_value "TTL сессии в минутах" "${1:-}")"
