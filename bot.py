@@ -176,38 +176,101 @@ def save_config(cfg: dict) -> None:
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     with contextlib.suppress(OSError):
         os.chmod(CONFIG_DIR, 0o700)
+    data = {key: value for key, value in cfg.items() if key != "password"}
     tmp = CONFIG_PATH.with_suffix(".tmp")
-    tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, CONFIG_PATH)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, ensure_ascii=False, indent=2)
+            handle.write("\n")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, CONFIG_PATH)
+    except Exception:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
     with contextlib.suppress(OSError):
         os.chmod(CONFIG_PATH, 0o600)
 
 
+PASSWORD_MIN_LENGTH = 8
+PASSWORD_MAX_LENGTH = 256
+SCRYPT_N = 2**17
+SCRYPT_R = 8
+SCRYPT_P = 1
+SCRYPT_MAXMEM = 512 * 1024 * 1024
+
+
+def _parse_scrypt_hash(stored: str):
+    if not isinstance(stored, str) or not stored:
+        return None
+    try:
+        scheme, n_s, r_s, p_s, salt_b64, hash_b64 = stored.split("$")
+        if scheme != "scrypt":
+            return None
+        n, r, p = int(n_s), int(r_s), int(p_s)
+        if n < 2**10 or n > 2**20 or (n & (n - 1)) != 0:
+            return None
+        if not (1 <= r <= 32) or not (1 <= p <= 16):
+            return None
+        if 128 * n * r > SCRYPT_MAXMEM:
+            return None
+        salt = base64.b64decode(salt_b64, validate=True)
+        expected = base64.b64decode(hash_b64, validate=True)
+        if len(salt) < 8 or len(expected) < 16 or len(expected) > 64:
+            return None
+        return n, r, p, salt, expected
+    except Exception:
+        return None
+
+
 def hash_password(password: str) -> str:
     salt = os.urandom(16)
-    n, r, p = 2**14, 8, 1
-    dk = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=n, r=r, p=p, dklen=32)
+    dk = hashlib.scrypt(
+        password.encode("utf-8"),
+        salt=salt,
+        n=SCRYPT_N,
+        r=SCRYPT_R,
+        p=SCRYPT_P,
+        dklen=32,
+        maxmem=SCRYPT_MAXMEM,
+    )
     return "scrypt${}${}${}${}${}".format(
-        n,
-        r,
-        p,
+        SCRYPT_N,
+        SCRYPT_R,
+        SCRYPT_P,
         base64.b64encode(salt).decode("ascii"),
         base64.b64encode(dk).decode("ascii"),
     )
 
 
+def needs_rehash(stored: str) -> bool:
+    parsed = _parse_scrypt_hash(stored)
+    if parsed is None:
+        return True
+    n, r, p, _, _ = parsed
+    return (n, r, p) != (SCRYPT_N, SCRYPT_R, SCRYPT_P)
+
+
 def verify_password(password: str, stored: str) -> bool:
-    if not stored or len(password) > 256:
+    if not isinstance(password, str):
         return False
+    if len(password) < PASSWORD_MIN_LENGTH or len(password) > PASSWORD_MAX_LENGTH:
+        return False
+    parsed = _parse_scrypt_hash(stored)
+    if parsed is None:
+        return False
+    n, r, p, salt, expected = parsed
     try:
-        scheme, n_s, r_s, p_s, salt_b64, hash_b64 = stored.split("$")
-        if scheme != "scrypt":
-            return False
-        n, r, p = int(n_s), int(r_s), int(p_s)
-        salt = base64.b64decode(salt_b64)
-        expected = base64.b64decode(hash_b64)
-        dk = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=n, r=r, p=p, dklen=len(expected))
+        dk = hashlib.scrypt(
+            password.encode("utf-8"),
+            salt=salt,
+            n=n,
+            r=r,
+            p=p,
+            dklen=len(expected),
+            maxmem=SCRYPT_MAXMEM,
+        )
         return hmac.compare_digest(dk, expected)
     except Exception:
         return False
@@ -242,8 +305,10 @@ def cli_set_token() -> None:
 def cli_set_password() -> None:
     cfg = load_config()
     password = read_secret("Пароль для доступа к ПК: ", confirm=True)
-    if len(password) < 4:
-        raise SystemExit("Пароль слишком короткий, минимум 4 символа.")
+    if len(password) < PASSWORD_MIN_LENGTH:
+        raise SystemExit(f"Пароль слишком короткий, минимум {PASSWORD_MIN_LENGTH} символов.")
+    if len(password) > PASSWORD_MAX_LENGTH:
+        raise SystemExit(f"Пароль слишком длинный, максимум {PASSWORD_MAX_LENGTH} символов.")
     cfg["password_hash"] = hash_password(password)
     save_config(cfg)
     print(f"Пароль сохранён (scrypt-хеш) в {CONFIG_PATH}")
@@ -368,9 +433,13 @@ class AuthManager:
         stored = self.cfg.get("password_hash") or ""
         if not stored:
             return "no_password", 0
+        window = float(self.cfg["global_window_seconds"])
+        while self.global_fails and now - self.global_fails[0] > window:
+            self.global_fails.popleft()
         g_rem = self.global_lock_remaining(now)
         if g_rem > 0:
             return "global_locked", g_rem
+        self.global_lock_until = 0.0
         item = self.fails.get(uid)
         if item:
             if item["lock_until"] > now:
@@ -378,20 +447,25 @@ class AuthManager:
             if now - item["last_fail"] > 86400:
                 self.fails.pop(uid, None)
                 item = None
-        window = float(self.cfg["global_window_seconds"])
-        while self.global_fails and now - self.global_fails[0] > window:
-            self.global_fails.popleft()
         if verify_password(password, stored):
+            if needs_rehash(stored):
+                try:
+                    new_hash = hash_password(password)
+                    new_cfg = dict(self.cfg)
+                    new_cfg["password_hash"] = new_hash
+                    save_config(new_cfg)
+                    self.cfg["password_hash"] = new_hash
+                    LOGGER.info("password hash upgraded for uid=%s", uid)
+                except Exception:
+                    LOGGER.exception("password hash upgrade failed for uid=%s", uid)
             self.fails.pop(uid, None)
-            self.global_fails.clear()
-            self.global_lock_until = 0.0
             self.sessions[uid] = now + self.ttl_seconds
             return "ok", self.ttl_seconds
         self.global_fails.append(now)
         if len(self.global_fails) >= int(self.cfg["global_fails_max"]):
-            self.global_fails.clear()
-            self.global_lock_until = now + float(self.cfg["global_lock_seconds"])
-            return "global_locked", int(self.cfg["global_lock_seconds"])
+            lock = float(self.cfg["global_lock_seconds"])
+            self.global_lock_until = now + lock
+            return "global_locked", int(lock)
         if not item:
             item = {"count": 0, "level": 0, "last_fail": now, "lock_until": 0.0}
             self.fails[uid] = item
@@ -1996,17 +2070,17 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 f"✅ <b>Доступ открыт на {fmt_duration(value)}.</b>\n\nВыбери кнопку или напиши shell-команду.",
             )
         elif status == "bad":
-            LOGGER.info("auth failed uid=%s remaining=%s", uid, value)
+            LOGGER.info("auth failed uid=%s reason=invalid_credentials remaining=%s", uid, value)
             await bot.send_message(chat_id, f"❌ Неверный пароль. Осталось попыток: <b>{value}</b>.", parse_mode=ParseMode.HTML)
         elif status == "locked":
-            LOGGER.warning("auth locked uid=%s seconds=%s", uid, value)
+            LOGGER.warning("auth blocked uid=%s reason=user_locked seconds=%s", uid, value)
             await bot.send_message(
                 chat_id,
                 f"⛔ Слишком много неудачных попыток. Вход заблокирован на <b>{fmt_duration(value)}</b>.",
                 parse_mode=ParseMode.HTML,
             )
         elif status == "global_locked":
-            LOGGER.warning("auth global lock uid=%s seconds=%s", uid, value)
+            LOGGER.warning("auth blocked uid=%s reason=global_locked seconds=%s", uid, value)
             await bot.send_message(
                 chat_id,
                 f"⛔ Слишком много попыток входа. Временная блокировка на <b>{fmt_duration(value)}</b>.",

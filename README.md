@@ -104,6 +104,7 @@ Plain text without `/` is executed as a shell command, or sent to the interactiv
 ## Good to know
 
 - The bot gives **full shell access to your Linux user**. Enable Telegram two-factor authentication and a passcode.
+- Passwords must be **8–256 characters**. Existing scrypt hashes are verified with their stored parameters and transparently rehashed with the current parameters on the next successful login.
 - Use a strong password and keep `allowed_user_ids` filled (`telehypr admin <your_id>`).
 - Your password is sent in a normal Telegram chat and deleted by the bot after login. Auto-clean removes messages from the chat, not from forwarded copies, screenshots or notification previews.
 - Commands inherit your user session environment variables. Do not keep extra secrets there if you do not want shell commands to see them.
@@ -148,6 +149,12 @@ Or with GitHub CLI:
 
 ```bash
 gh repo create sploofer1/TeleHypr --public --source=. --remote=origin --push
+```
+
+## Development
+
+```bash
+.venv/bin/python -m unittest discover -s tests -v
 ```
 
 ## License
